@@ -1,0 +1,39 @@
+version: '3.8'
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: arduino_cloud_pg
+    environment:
+      POSTGRES_USER: arduino_admin
+      POSTGRES_PASSWORD: secure_password_123
+      POSTGRES_DB: arduino_cloud_db
+    ports:
+      - "5433:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./infrastructure/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - backend_net
+  redis:
+    image: redis:7-alpine
+    container_name: arduino_cloud_redis
+    ports:
+      - "6379:6379"
+    networks:
+      - backend_net
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: arduino_cloud_rabbit
+    environment:
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: rabbit_pass_123
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    networks:
+      - backend_net
+volumes:
+  pg_data:
+networks:
+  backend_net:
+    driver: bridge
