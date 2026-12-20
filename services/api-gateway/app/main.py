@@ -3,24 +3,27 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from app.config import settings
 from app.database import init_db, close_db
+from app import models  # noqa: F401
+from app.auth import router as auth_router
+from app.projects import router as projects_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    print(f"Starting {settings.PROJECT_NAME} in {settings.ENVIRONMENT} mode")
     await init_db()
     print("Database initialized")
-    
-    yield  
-    
+    yield
     print("Shutting down...")
     await close_db()
     print("Database connection closed")
+
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
     description="Online Arduino Compiler API",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -31,12 +34,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth_router)
+app.include_router(projects_router)
+
+
 @app.get("/")
 async def root():
     return {
         "message": "Arduino Cloud Compiler API",
         "version": "1.0.0",
-        "docs": "/docs"
+        "docs": "/docs",
     }
 
 
@@ -51,5 +58,5 @@ if __name__ == "__main__":
         "app.main:app",
         host=settings.API_HOST,
         port=settings.API_PORT,
-        reload=settings.ENVIRONMENT == "development"
+        reload=settings.ENVIRONMENT == "development",
     )
