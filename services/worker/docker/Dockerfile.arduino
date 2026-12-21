@@ -1,0 +1,15 @@
+FROM ubuntu:22.04
+
+RUN apt-get update && apt-get install -y curl ca-certificates && rm -rf /var/lib/apt/lists/*
+
+# Установка Arduino CLI
+RUN curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+
+# Обновление индекса и установка ядра для Arduino Uno
+RUN arduino-cli core update-index && arduino-cli core install arduino:avr
+
+# Установка рабочей директории
+WORKDIR /sketch
+
+# Команда по умолчанию
+CMD ["bash"]

@@ -1,10 +1,15 @@
 package worker
 
 import (
+"context"
 "encoding/json"
 "fmt"
 "log"
-"time"
+"os"
+"os/exec"
+"path/filepath"
+"regexp"
+"strings"
 
 amqp "github.com/rabbitmq/amqp091-go"
 "github.com/a7eul/arduino-cloud-compiler/worker/internal/config"
@@ -18,10 +23,10 @@ BoardType string `json:"board_type"`
 }
 
 type Result struct {
-TaskID          string `json:"task_id"`
-Status          string `json:"status"`
-Logs            string `json:"logs"`
-FirmwareSize    int    `json:"firmware_size_bytes"`
+TaskID       string `json:"task_id"`
+Status       string `json:"status"`
+Logs         string `json:"logs"`
+FirmwareSize int    `json:"firmware_size_bytes"`
 }
 
 type Worker struct {
@@ -51,48 +56,22 @@ ch:     ch,
 }
 
 func (w *Worker) Start() {
-_, err := w.ch.QueueDeclare(
-w.config.CompileQueue,
-true,  // durable
-false, // delete when unused
-false, // exclusive
-false, // no-wait
-nil,
-)
+_, err := w.ch.QueueDeclare(w.config.CompileQueue, true, false, false, false, nil)
 if err != nil {
 log.Fatalf("Failed to declare queue: %v", err)
 }
 
-_, err = w.ch.QueueDeclare(
-w.config.ResultQueue,
-true,
-false,
-false,
-false,
-nil,
-)
+_, err = w.ch.QueueDeclare(w.config.ResultQueue, true, false, false, false, nil)
 if err != nil {
 log.Fatalf("Failed to declare result queue: %v", err)
 }
 
-err = w.ch.Qos(
-w.config.Concurrency, // prefetch count
-0,                    // prefetch size
-false,                // global
-)
+err = w.ch.Qos(w.config.Concurrency, 0, false)
 if err != nil {
 log.Fatalf("Failed to set QoS: %v", err)
 }
 
-msgs, err := w.ch.Consume(
-w.config.CompileQueue,
-"",    // consumer
-false, // auto-ack
-false, // exclusive
-false, // no-local
-false, // no-wait
-nil,
-)
+msgs, err := w.ch.Consume(w.config.CompileQueue, "", false, false, false, false, nil)
 if err != nil {
 log.Fatalf("Failed to register consumer: %v", err)
 }
@@ -114,8 +93,7 @@ return
 
 log.Printf("Processing task %s for project %s", task.TaskID, task.ProjectID)
 
-// Эмуляция компиляции
-result := w.emulateCompilation(task)
+result := w.compile(task)
 
 resultBytes, err := json.Marshal(result)
 if err != nil {
@@ -124,16 +102,10 @@ msg.Nack(false, false)
 return
 }
 
-err = w.ch.Publish(
-"",
-w.config.ResultQueue,
-false,
-false,
-amqp.Publishing{
+err = w.ch.Publish("", w.config.ResultQueue, false, false, amqp.Publishing{
 ContentType: "application/json",
 Body:        resultBytes,
-},
-)
+})
 if err != nil {
 log.Printf("Failed to publish result: %v", err)
 msg.Nack(false, false)
@@ -141,20 +113,56 @@ return
 }
 
 msg.Ack(false)
-log.Printf("Task %s completed", task.TaskID)
+log.Printf("Task %s completed -> %s", task.TaskID, result.Status)
 }
 
-func (w *Worker) emulateCompilation(task Task) Result {
-log.Printf("Compiling project %s (board: %s)...", task.ProjectID, task.BoardType)
+func (w *Worker) compile(task Task) Result {
+// Создаём временную директорию для скетча
+tmpDir, err := os.MkdirTemp("", fmt.Sprintf("compile-%s", task.TaskID))
+if err != nil {
+return Result{TaskID: task.TaskID, Status: "error", Logs: fmt.Sprintf("Temp dir error: %v", err)}
+}
+defer os.RemoveAll(tmpDir)
 
-// Имитация задержки компиляции
-time.Sleep(3 * time.Second)
+// Записываем код скетча
+sketchPath := filepath.Join(tmpDir, "sketch.ino")
+if err := os.WriteFile(sketchPath, []byte(task.Code), 0644); err != nil {
+return Result{TaskID: task.TaskID, Status: "error", Logs: fmt.Sprintf("Write file error: %v", err)}
+}
+
+// Запускаем docker run
+ctx := context.Background()
+cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
+"-v", fmt.Sprintf("%s:/sketch", tmpDir),
+"arduino-compiler",
+"bash", "-c", fmt.Sprintf("cd /sketch && arduino-cli compile --fqbn %s sketch.ino 2>&1", task.BoardType),
+)
+
+output, err := cmd.CombinedOutput()
+logs := string(output)
+
+if err != nil {
+// Компиляция завершилась с ошибкой — это нормально, логируем
+log.Printf("Compilation failed for task %s: %v", task.TaskID, err)
+}
+
+// Парсим размер прошивки
+firmwareSize := 0
+re := regexp.MustCompile(`Sketch uses (\d+) bytes`)
+if m := re.FindStringSubmatch(logs); len(m) > 1 {
+fmt.Sscanf(m[1], "%d", &firmwareSize)
+}
+
+status := "success"
+if err != nil && !strings.Contains(logs, "Sketch uses") {
+status = "error"
+}
 
 return Result{
 TaskID:       task.TaskID,
-Status:       "success",
-Logs:         "Compilation successful\nBinary size: 2048 bytes\nNo errors or warnings",
-FirmwareSize: 2048,
+Status:       status,
+Logs:         logs,
+FirmwareSize: firmwareSize,
 }
 }
 
