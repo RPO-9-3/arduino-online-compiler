@@ -5,6 +5,7 @@ import aio_pika
 from app.config import settings
 from app.database import async_session
 from app.models.compilation_log import CompilationLog
+from app.redis import publish_compile_result
 
 _connection = None
 _channel = None
@@ -64,3 +65,11 @@ async def save_result(result: dict):
             print("Saved result", result["task_id"], "->", result["status"])
         else:
             print("No log for task", result["task_id"])
+
+    await publish_compile_result(result["task_id"], {
+            "type": "result",
+            "task_id": result["task_id"],
+            "status": result["status"],
+            "logs": result["logs"],
+            "firmware_size_bytes": result["firmware_size_bytes"],
+            })

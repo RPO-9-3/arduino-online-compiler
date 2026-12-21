@@ -9,6 +9,7 @@ from app.auth import router as auth_router
 from app.projects import router as projects_router
 from app.compile import router as compile_router
 from app.rabbitmq import start_consumer
+from app.ws import router as ws_router
 
 
 @asynccontextmanager
@@ -42,6 +43,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(projects_router)
 app.include_router(compile_router)
+app.include_router(ws_router)
 
 
 @app.get("/")
