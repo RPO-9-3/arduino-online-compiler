@@ -1,11 +1,14 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
+import asyncio
 from app.config import settings
 from app.database import init_db, close_db
 from app import models  # noqa: F401
 from app.auth import router as auth_router
 from app.projects import router as projects_router
+from app.compile import router as compile_router
+from app.rabbitmq import start_consumer
 
 
 @asynccontextmanager
@@ -13,8 +16,10 @@ async def lifespan(app: FastAPI):
     print(f"Starting {settings.PROJECT_NAME} in {settings.ENVIRONMENT} mode")
     await init_db()
     print("Database initialized")
+    consumer_task = asyncio.create_task(start_consumer())
     yield
     print("Shutting down...")
+    consumer_task.cancel()
     await close_db()
     print("Database connection closed")
 
@@ -36,6 +41,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(projects_router)
+app.include_router(compile_router)
 
 
 @app.get("/")

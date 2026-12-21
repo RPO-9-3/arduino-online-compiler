@@ -10,10 +10,12 @@ from app.config import settings
 from app.database import get_db
 from app.models.user import User
 from app.schemas import UserCreate, UserLogin, UserResponse, Token
+from fastapi.security import HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+oauth2_scheme = HTTPBearer()
 
 
 def get_password_hash(password: str) -> str:
@@ -29,7 +31,11 @@ def create_access_token(user_id: str) -> str:
     return jwt.encode({"sub": user_id, "exp": expire}, settings.API_SECRET_KEY, algorithm="HS256")
 
 
-async def get_current_user(token: str = Depends(oauth2_scheme), db: AsyncSession = Depends(get_db)) -> User:
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db)
+) -> User:
+    token = credentials.credentials
     try:
         payload = jwt.decode(token, settings.API_SECRET_KEY, algorithms=["HS256"])
         user = await db.get(User, uuid.UUID(payload["sub"]))
