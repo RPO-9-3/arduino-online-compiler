@@ -1,8 +1,8 @@
-version: '3.8'
 services:
   postgres:
-    image: postgres:15-alpine
+    image: postgres:16-alpine
     container_name: arduino_cloud_pg
+    restart: unless-stopped
     environment:
       POSTGRES_USER: arduino_admin
       POSTGRES_PASSWORD: secure_password_123
@@ -10,30 +10,81 @@ services:
     ports:
       - "5433:5432"
     volumes:
-      - pg_data:/var/lib/postgresql/data
-      - ./infrastructure/init.sql:/docker-entrypoint-initdb.d/init.sql
-    networks:
-      - backend_net
+      - postgres_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arduino_admin -d arduino_cloud_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
   redis:
     image: redis:7-alpine
     container_name: arduino_cloud_redis
+    restart: unless-stopped
     ports:
       - "6379:6379"
-    networks:
-      - backend_net
+    volumes:
+      - redis_data:/data
+
   rabbitmq:
-    image: rabbitmq:3-management-alpine
+    image: rabbitmq:3.13-management-alpine
     container_name: arduino_cloud_rabbit
+    restart: unless-stopped
     environment:
       RABBITMQ_DEFAULT_USER: admin
       RABBITMQ_DEFAULT_PASS: rabbit_pass_123
     ports:
       - "5672:5672"
       - "15672:15672"
-    networks:
-      - backend_net
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+
+  api-gateway:
+    build: ./services/api-gateway
+    container_name: arduino_api_gateway
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://arduino_admin:secure_password_123@postgres:5432/arduino_cloud_db
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://admin:rabbit_pass_123@rabbitmq:5672/
+      CORS_ORIGINS: http://localhost:3000
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+
+  worker:
+    build: ./services/worker
+    container_name: arduino_worker
+    restart: unless-stopped
+    environment:
+      RABBITMQ_URL: amqp://admin:rabbit_pass_123@rabbitmq:5672/
+      VOLUME_NAME: compile_sketches
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - compile_sketches:/sketch
+    depends_on:
+      rabbitmq:
+        condition: service_started
+
+  frontend:
+    build: ./services/frontend
+    container_name: arduino_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - api-gateway
+
 volumes:
-  pg_data:
-networks:
-  backend_net:
-    driver: bridge
+  postgres_data:
+  redis_data:
+  rabbitmq_data:
+  compile_sketches:
+    name: compile_sketches

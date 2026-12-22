@@ -37,22 +37,15 @@ ch     *amqp.Channel
 
 func New() (*Worker, error) {
 cfg := config.Load()
-
 conn, err := amqp.Dial(cfg.RabbitMQURL)
 if err != nil {
 return nil, fmt.Errorf("failed to connect to RabbitMQ: %w", err)
 }
-
 ch, err := conn.Channel()
 if err != nil {
 return nil, fmt.Errorf("failed to open channel: %w", err)
 }
-
-return &Worker{
-config: cfg,
-conn:   conn,
-ch:     ch,
-}, nil
+return &Worker{config: cfg, conn: conn, ch: ch}, nil
 }
 
 func (w *Worker) Start() {
@@ -60,24 +53,19 @@ _, err := w.ch.QueueDeclare(w.config.CompileQueue, true, false, false, false, ni
 if err != nil {
 log.Fatalf("Failed to declare queue: %v", err)
 }
-
 _, err = w.ch.QueueDeclare(w.config.ResultQueue, true, false, false, false, nil)
 if err != nil {
 log.Fatalf("Failed to declare result queue: %v", err)
 }
-
 err = w.ch.Qos(w.config.Concurrency, 0, false)
 if err != nil {
 log.Fatalf("Failed to set QoS: %v", err)
 }
-
 msgs, err := w.ch.Consume(w.config.CompileQueue, "", false, false, false, false, nil)
 if err != nil {
 log.Fatalf("Failed to register consumer: %v", err)
 }
-
 log.Printf("Worker started, listening on queue '%s'...", w.config.CompileQueue)
-
 for msg := range msgs {
 go w.handleTask(msg)
 }
@@ -90,18 +78,14 @@ log.Printf("Failed to unmarshal task: %v", err)
 msg.Nack(false, false)
 return
 }
-
 log.Printf("Processing task %s for project %s", task.TaskID, task.ProjectID)
-
 result := w.compile(task)
-
 resultBytes, err := json.Marshal(result)
 if err != nil {
 log.Printf("Failed to marshal result: %v", err)
 msg.Nack(false, false)
 return
 }
-
 err = w.ch.Publish("", w.config.ResultQueue, false, false, amqp.Publishing{
 ContentType: "application/json",
 Body:        resultBytes,
@@ -111,42 +95,51 @@ log.Printf("Failed to publish result: %v", err)
 msg.Nack(false, false)
 return
 }
-
 msg.Ack(false)
 log.Printf("Task %s completed -> %s", task.TaskID, result.Status)
 }
 
 func (w *Worker) compile(task Task) Result {
-// Создаём временную директорию для скетча
-tmpDir, err := os.MkdirTemp("", fmt.Sprintf("compile-%s", task.TaskID))
+volume := os.Getenv("VOLUME_NAME")
+
+var hostDir, containerDir, mountArg string
+if volume != "" {
+hostDir = filepath.Join("/sketch", task.TaskID)
+containerDir = "/sketch/" + task.TaskID
+mountArg = volume + ":/sketch"
+} else {
+tmp, err := os.MkdirTemp("", "compile-"+task.TaskID)
 if err != nil {
 return Result{TaskID: task.TaskID, Status: "error", Logs: fmt.Sprintf("Temp dir error: %v", err)}
 }
-defer os.RemoveAll(tmpDir)
+defer os.RemoveAll(tmp)
+hostDir = tmp
+containerDir = "/sketch"
+mountArg = tmp + ":/sketch"
+}
 
-// Записываем код скетча
-sketchPath := filepath.Join(tmpDir, "sketch.ino")
-if err := os.WriteFile(sketchPath, []byte(task.Code), 0644); err != nil {
+if err := os.MkdirAll(hostDir, 0755); err != nil {
+return Result{TaskID: task.TaskID, Status: "error", Logs: fmt.Sprintf("Mkdir error: %v", err)}
+}
+if err := os.WriteFile(filepath.Join(hostDir, "sketch.ino"), []byte(task.Code), 0644); err != nil {
 return Result{TaskID: task.TaskID, Status: "error", Logs: fmt.Sprintf("Write file error: %v", err)}
 }
-
-// Запускаем docker run
-ctx := context.Background()
-cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
-"-v", fmt.Sprintf("%s:/sketch", tmpDir),
-"arduino-compiler",
-"bash", "-c", fmt.Sprintf("cd /sketch && arduino-cli compile --fqbn %s sketch.ino 2>&1", task.BoardType),
-)
-
-output, err := cmd.CombinedOutput()
-logs := string(output)
-
-if err != nil {
-// Компиляция завершилась с ошибкой — это нормально, логируем
-log.Printf("Compilation failed for task %s: %v", task.TaskID, err)
+if volume != "" {
+defer os.RemoveAll(hostDir)
 }
 
-// Парсим размер прошивки
+ctx := context.Background()
+cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
+"-v", mountArg,
+"arduino-compiler",
+"bash", "-c", fmt.Sprintf("cd %s && arduino-cli compile --fqbn %s sketch.ino 2>&1", containerDir, task.BoardType),
+)
+output, err := cmd.CombinedOutput()
+logs := string(output)
+if err != nil {
+log.Printf("Compilation failed for task %s: %v\n---OUTPUT---\n%s", task.TaskID, err, logs)
+}
+
 firmwareSize := 0
 re := regexp.MustCompile(`Sketch uses (\d+) bytes`)
 if m := re.FindStringSubmatch(logs); len(m) > 1 {
@@ -158,12 +151,7 @@ if err != nil && !strings.Contains(logs, "Sketch uses") {
 status = "error"
 }
 
-return Result{
-TaskID:       task.TaskID,
-Status:       status,
-Logs:         logs,
-FirmwareSize: firmwareSize,
-}
+return Result{TaskID: task.TaskID, Status: status, Logs: logs, FirmwareSize: firmwareSize}
 }
 
 func (w *Worker) Stop() {
