@@ -12,32 +12,81 @@ export default function NewProject() {
     e.preventDefault();
     try {
       const { data } = await api.post('/projects/', {
-        name, board_type: boardType,
-        code: 'void setup() {\n  // setup\n}\n\nvoid loop() {\n  // loop\n}',
+        name,
+        board_type: boardType,
+        code: 'void setup() {\n  // put your setup code here\n}\n\nvoid loop() {\n  // put your main code here\n}',
       });
       navigate(`/projects/${data.id}`);
-    } catch (err) { console.error(err); }
+    } catch (err) {
+      console.error(err);
+    }
   };
 
   return (
     <div style={{ maxWidth: '600px', margin: '0 auto' }}>
-      <h2>New Project</h2>
-      <form onSubmit={handleSubmit}>
-        <div style={{ marginBottom: '1rem' }}>
-          <label style={{ display: 'block', marginBottom: '0.5rem' }}>Project Name</label>
-          <input type="text" value={name} onChange={(e) => setName(e.target.value)} required style={{ width: '100%', padding: '0.75rem', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box' }} />
+      <button onClick={() => navigate('/projects')} style={{
+        background: 'none',
+        border: 'none',
+        color: 'var(--primary)',
+        cursor: 'pointer',
+        marginBottom: '1.5rem',
+        fontSize: '0.9rem',
+      }}>
+        ← Back to projects
+      </button>
+      
+      <h2 style={{ fontSize: '1.5rem', fontWeight: 600, marginBottom: '1.5rem' }}>New Project</h2>
+      
+      <form onSubmit={handleSubmit} style={{ background: 'var(--card-bg)', padding: '2rem', borderRadius: '12px', border: '1px solid var(--border)' }}>
+        <div style={{ marginBottom: '1.5rem' }}>
+          <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.9rem', fontWeight: 500 }}>Project Name</label>
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+            placeholder="My Arduino Project"
+            style={{ width: '100%', padding: '0.75rem', border: '1px solid var(--border)', borderRadius: '6px', fontSize: '0.95rem' }}
+          />
         </div>
-        <div style={{ marginBottom: '1rem' }}>
-          <label style={{ display: 'block', marginBottom: '0.5rem' }}>Board Type</label>
-          <select value={boardType} onChange={(e) => setBoardType(e.target.value)} style={{ width: '100%', padding: '0.75rem', border: '1px solid #ddd', borderRadius: '4px', boxSizing: 'border-box' }}>
+        
+        <div style={{ marginBottom: '2rem' }}>
+          <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.9rem', fontWeight: 500 }}>Board Type</label>
+          <select
+            value={boardType}
+            onChange={(e) => setBoardType(e.target.value)}
+            style={{ width: '100%', padding: '0.75rem', border: '1px solid var(--border)', borderRadius: '6px', fontSize: '0.95rem', background: 'white' }}
+          >
             <option value="arduino:avr:uno">Arduino Uno</option>
             <option value="arduino:avr:mega">Arduino Mega</option>
             <option value="arduino:avr:nano">Arduino Nano</option>
           </select>
         </div>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button type="submit" style={{ padding: '0.75rem 1.5rem', background: '#28a745', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Create</button>
-          <button type="button" onClick={() => navigate('/projects')} style={{ padding: '0.75rem 1.5rem', background: '#6c757d', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Cancel</button>
+        
+        <div style={{ display: 'flex', gap: '1rem' }}>
+          <button type="submit" style={{
+            padding: '0.875rem 2rem',
+            background: 'var(--primary)',
+            color: 'white',
+            border: 'none',
+            borderRadius: '6px',
+            cursor: 'pointer',
+            fontSize: '1rem',
+            fontWeight: 500,
+          }}>
+            Create Project
+          </button>
+          <button type="button" onClick={() => navigate('/projects')} style={{
+            padding: '0.875rem 2rem',
+            background: 'transparent',
+            color: 'var(--text)',
+            border: '1px solid var(--border)',
+            borderRadius: '6px',
+            cursor: 'pointer',
+            fontSize: '1rem',
+          }}>
+            Cancel
+          </button>
         </div>
       </form>
     </div>

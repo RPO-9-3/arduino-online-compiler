@@ -3,7 +3,12 @@ import { useParams, useNavigate } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
 import api from '../api/client';
 
-interface Project { id: string; name: string; code: string; board_type: string; }
+interface Project {
+  id: string;
+  name: string;
+  code: string;
+  board_type: string;
+}
 
 export default function EditorPage() {
   const { id } = useParams();
@@ -20,38 +25,117 @@ export default function EditorPage() {
   }, [id]);
 
   const handleCompile = async () => {
-    setCompiling(true); setLogs('');
+    setCompiling(true);
+    setLogs('');
     try {
       const { data } = await api.post(`/compile/?project_id=${id}`);
       const ws = new WebSocket(`ws://${window.location.host}/ws/compile/${data.task_id}`);
       wsRef.current = ws;
-      ws.onmessage = (ev) => { const r = JSON.parse(ev.data); setLogs(r.logs); setCompiling(false); };
-      ws.onerror = () => { setLogs('WebSocket error'); setCompiling(false); };
+      ws.onmessage = (ev) => {
+        const r = JSON.parse(ev.data);
+        setLogs(r.logs);
+        setCompiling(false);
+      };
+      ws.onerror = () => {
+        setLogs('WebSocket error');
+        setCompiling(false);
+      };
       ws.onclose = () => setCompiling(false);
-    } catch { setLogs('Compilation failed'); setCompiling(false); }
+    } catch {
+      setLogs('Compilation failed');
+      setCompiling(false);
+    }
   };
 
   const handleSave = async () => {
     if (!project) return;
-    try { await api.put(`/projects/${id}`, { code: project.code }); alert('Saved'); }
-    catch (err) { console.error(err); }
+    try {
+      await api.put(`/projects/${id}`, { code: project.code });
+      alert('Saved');
+    } catch (err) {
+      console.error(err);
+    }
   };
 
-  if (!project) return <div>Loading...</div>;
+  if (!project) return <div style={{ textAlign: 'center', padding: '3rem' }}>Loading...</div>;
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', height: 'calc(100vh - 200px)' }}>
-      <div style={{ display: 'flex', flexDirection: 'column' }}>
-        <div style={{ marginBottom: '1rem', display: 'flex', gap: '0.5rem' }}>
-          <button onClick={handleSave} style={{ padding: '0.5rem 1rem', background: '#28a745', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Save</button>
-          <button onClick={handleCompile} disabled={compiling} style={{ padding: '0.5rem 1rem', background: compiling ? '#6c757d' : '#007bff', color: 'white', border: 'none', borderRadius: '4px', cursor: compiling ? 'not-allowed' : 'pointer' }}>{compiling ? 'Compiling...' : 'Compile'}</button>
-          <button onClick={() => navigate('/projects')} style={{ padding: '0.5rem 1rem', background: '#6c757d', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Back</button>
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+        <button onClick={() => navigate('/projects')} style={{
+          background: 'none',
+          border: 'none',
+          color: 'var(--primary)',
+          cursor: 'pointer',
+          fontSize: '0.9rem',
+        }}>
+          ← Back to projects
+        </button>
+        
+        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+          <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+            {project.board_type === 'arduino:avr:uno' ? 'Arduino Uno' : project.board_type}
+          </span>
+          <button onClick={handleSave} style={{
+            padding: '0.5rem 1rem',
+            background: 'var(--primary)',
+            color: 'white',
+            border: 'none',
+            borderRadius: '6px',
+            cursor: 'pointer',
+            fontSize: '0.9rem',
+            fontWeight: 500,
+          }}>
+            Save
+          </button>
+          <button onClick={handleCompile} disabled={compiling} style={{
+            padding: '0.5rem 1rem',
+            background: compiling ? 'var(--text-muted)' : 'var(--primary)',
+            color: 'white',
+            border: 'none',
+            borderRadius: '6px',
+            cursor: compiling ? 'not-allowed' : 'pointer',
+            fontSize: '0.9rem',
+            fontWeight: 500,
+          }}>
+            {compiling ? 'Compiling...' : 'Compile'}
+          </button>
         </div>
-        <Editor height="100%" defaultLanguage="cpp" value={project.code} onChange={(v) => setProject({ ...project, code: v || '' })} theme="vs-dark" />
       </div>
-      <div style={{ background: '#1e1e1e', color: '#d4d4d4', padding: '1rem', borderRadius: '4px', overflow: 'auto', fontFamily: 'monospace', fontSize: '0.9rem', whiteSpace: 'pre-wrap' }}>
-        <h3 style={{ marginTop: 0, color: 'white' }}>Compilation Output</h3>
-        {logs || 'Click "Compile" to see output...'}
+
+      <h2 style={{ fontSize: '1.5rem', fontWeight: 600, marginBottom: '1rem' }}>{project.name}</h2>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', height: 'calc(100vh - 280px)' }}>
+        <div style={{ borderRadius: '8px', overflow: 'hidden', border: '1px solid var(--border)' }}>
+          <Editor
+            height="100%"
+            defaultLanguage="cpp"
+            value={project.code}
+            onChange={(value) => setProject({ ...project, code: value || '' })}
+            theme="vs-dark"
+            options={{
+              minimap: { enabled: false },
+              fontSize: 14,
+              lineNumbers: 'on',
+              scrollBeyondLastLine: false,
+            }}
+          />
+        </div>
+        
+        <div style={{
+          background: '#1E1E1E',
+          color: '#D4D4D4',
+          padding: '1.5rem',
+          borderRadius: '8px',
+          overflow: 'auto',
+          fontFamily: 'Consolas, Monaco, monospace',
+          fontSize: '0.9rem',
+          lineHeight: 1.6,
+          whiteSpace: 'pre-wrap',
+        }}>
+          <h3 style={{ marginTop: 0, marginBottom: '1rem', color: 'white', fontSize: '1.1rem', fontWeight: 600 }}>Compilation Output</h3>
+          {logs || <span style={{ color: '#718096' }}>Click "Compile" to see output...</span>}
+        </div>
       </div>
     </div>
   );
