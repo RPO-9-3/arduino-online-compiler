@@ -39,15 +39,30 @@ export default function EditorPage() {
     } catch { setLogs('Compilation failed'); setCompiling(false); }
   };
 
-  const handleUpload = async () => {
+  const handleDownloadHex = () => {
     if (!firmwareHex) return;
+    const hex = atob(firmwareHex);
+    const blob = new Blob([hex], { type: 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project?.name || 'sketch'}.hex`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setLogs((prev) => prev + '\n\n.hex файл скачан');
+  };
+
+  const handleUpload = async () => {
+    if (!firmwareHex || uploading) return;
     setUploading(true);
     setLogs((prev) => prev + '\n\n— Прошивка —\n');
+    let port: any = null;
     try {
-      const port = await (navigator as any).serial.requestPort();
+      port = await (navigator as any).serial.requestPort();
       await uploadSketch(port, firmwareHex, (m) => setLogs((prev) => prev + m + '\n'));
     } catch (err: any) {
       setLogs((prev) => prev + 'Ошибка: ' + (err?.message || err) + '\n');
+      if (port) { try { await port.close(); } catch {} }
     } finally {
       setUploading(false);
     }
@@ -74,6 +89,9 @@ export default function EditorPage() {
           <button onClick={handleSave} style={{ padding: '0.5rem 1rem', background: 'var(--primary)', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '0.9rem', fontWeight: 500 }}>Save</button>
           <button onClick={handleCompile} disabled={compiling} style={{ padding: '0.5rem 1rem', background: compiling ? 'var(--text-muted)' : 'var(--primary)', color: 'white', border: 'none', borderRadius: '6px', cursor: compiling ? 'not-allowed' : 'pointer', fontSize: '0.9rem', fontWeight: 500 }}>
             {compiling ? 'Compiling...' : 'Compile'}
+          </button>
+          <button onClick={handleDownloadHex} disabled={!firmwareHex} style={{ padding: '0.5rem 1rem', background: firmwareHex ? '#28a745' : 'var(--text-muted)', color: 'white', border: 'none', borderRadius: '6px', cursor: firmwareHex ? 'pointer' : 'not-allowed', fontSize: '0.9rem', fontWeight: 500 }}>
+            Скачать .hex
           </button>
           <button onClick={handleUpload} disabled={!firmwareHex || uploading} style={{ padding: '0.5rem 1rem', background: firmwareHex ? '#28a745' : 'var(--text-muted)', color: 'white', border: 'none', borderRadius: '6px', cursor: firmwareHex && !uploading ? 'pointer' : 'not-allowed', fontSize: '0.9rem', fontWeight: 500 }}>
             {uploading ? 'Uploading...' : 'Прошить'}
