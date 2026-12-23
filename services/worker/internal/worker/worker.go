@@ -2,6 +2,7 @@ package worker
 
 import (
 "context"
+"encoding/base64"
 "encoding/json"
 "fmt"
 "log"
@@ -27,6 +28,7 @@ TaskID       string `json:"task_id"`
 Status       string `json:"status"`
 Logs         string `json:"logs"`
 FirmwareSize int    `json:"firmware_size_bytes"`
+FirmwareHex  string `json:"firmware_hex"`
 }
 
 type Worker struct {
@@ -104,8 +106,8 @@ volume := os.Getenv("VOLUME_NAME")
 
 var hostDir, containerDir, mountArg string
 if volume != "" {
-hostDir = filepath.Join("/sketch", task.TaskID)
-containerDir = "/sketch/" + task.TaskID
+hostDir = filepath.Join("/sketch", task.TaskID, "sketch")
+containerDir = "/sketch/" + task.TaskID + "/sketch"
 mountArg = volume + ":/sketch"
 } else {
 tmp, err := os.MkdirTemp("", "compile-"+task.TaskID)
@@ -125,14 +127,14 @@ if err := os.WriteFile(filepath.Join(hostDir, "sketch.ino"), []byte(task.Code), 
 return Result{TaskID: task.TaskID, Status: "error", Logs: fmt.Sprintf("Write file error: %v", err)}
 }
 if volume != "" {
-defer os.RemoveAll(hostDir)
+defer os.RemoveAll(filepath.Join("/sketch", task.TaskID))
 }
 
 ctx := context.Background()
 cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
 "-v", mountArg,
 "arduino-compiler",
-"bash", "-c", fmt.Sprintf("cd %s && arduino-cli compile --fqbn %s sketch.ino 2>&1", containerDir, task.BoardType),
+"bash", "-c", fmt.Sprintf("cd %s && arduino-cli compile --fqbn %s --output-dir ./out sketch.ino 2>&1", containerDir, task.BoardType),
 )
 output, err := cmd.CombinedOutput()
 logs := string(output)
@@ -146,12 +148,20 @@ if m := re.FindStringSubmatch(logs); len(m) > 1 {
 fmt.Sscanf(m[1], "%d", &firmwareSize)
 }
 
+firmwareHex := ""
+hexBytes, rerr := os.ReadFile(filepath.Join(hostDir, "out", "sketch.ino.hex"))
+if rerr == nil {
+firmwareHex = base64.StdEncoding.EncodeToString(hexBytes)
+} else {
+log.Printf("hex read error: %v", rerr)
+}
+
 status := "success"
 if err != nil && !strings.Contains(logs, "Sketch uses") {
 status = "error"
 }
 
-return Result{TaskID: task.TaskID, Status: status, Logs: logs, FirmwareSize: firmwareSize}
+return Result{TaskID: task.TaskID, Status: status, Logs: logs, FirmwareSize: firmwareSize, FirmwareHex: firmwareHex}
 }
 
 func (w *Worker) Stop() {

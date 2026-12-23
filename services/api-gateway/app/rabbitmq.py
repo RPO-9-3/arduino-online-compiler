@@ -1,5 +1,6 @@
 import json
 import uuid
+import asyncio
 import traceback
 import aio_pika
 from app.config import settings
@@ -34,24 +35,27 @@ async def publish_task(task: dict):
 
 
 async def start_consumer():
-    try:
-        conn = await aio_pika.connect_robust(settings.RABBITMQ_URL)
-        channel = await conn.channel()
-        await channel.set_qos(prefetch_count=10)
-        queue = await channel.declare_queue(settings.RABBITMQ_RESULT_QUEUE, durable=True)
-        print("RabbitMQ consumer started, listening on", settings.RABBITMQ_RESULT_QUEUE)
-        async with queue.iterator() as it:
-            async for message in it:
-                try:
-                    result = json.loads(message.body)
-                    await save_result(result)
-                except Exception as e:
-                    print("Consumer message error:", e)
-                    traceback.print_exc()
-                await message.ack()
-    except Exception as e:
-        print("Consumer fatal error:", e)
-        traceback.print_exc()
+    while True:
+        try:
+            conn = await aio_pika.connect_robust(settings.RABBITMQ_URL)
+            channel = await conn.channel()
+            await channel.set_qos(prefetch_count=10)
+            queue = await channel.declare_queue(settings.RABBITMQ_RESULT_QUEUE, durable=True)
+            print("RabbitMQ consumer started, listening on", settings.RABBITMQ_RESULT_QUEUE)
+            async with queue.iterator() as it:
+                async for message in it:
+                    try:
+                        result = json.loads(message.body)
+                        await save_result(result)
+                    except Exception as e:
+                        print("Consumer message error:", e)
+                        traceback.print_exc()
+                    await message.ack()
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            print("Consumer reconnecting after error:", e)
+            await asyncio.sleep(3)
 
 
 async def save_result(result: dict):
@@ -65,11 +69,11 @@ async def save_result(result: dict):
             print("Saved result", result["task_id"], "->", result["status"])
         else:
             print("No log for task", result["task_id"])
-
     await publish_compile_result(result["task_id"], {
-            "type": "result",
-            "task_id": result["task_id"],
-            "status": result["status"],
-            "logs": result["logs"],
-            "firmware_size_bytes": result["firmware_size_bytes"],
-            })
+        "type": "result",
+        "task_id": result["task_id"],
+        "status": result["status"],
+        "logs": result["logs"],
+        "firmware_size_bytes": result["firmware_size_bytes"],
+        "firmware_hex": result.get("firmware_hex", ""),
+    })

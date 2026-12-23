@@ -10,19 +10,16 @@ import (
 )
 
 func main() {
-log.Println("Starting Arduino Cloud Compiler Worker...")
+	w, err := worker.New()
+	if err != nil {
+		log.Fatalf("Failed to create worker: %v", err)
+	}
 
-w, err := worker.New()
-if err != nil {
-log.Fatalf("Failed to create worker: %v", err)
-}
+	go w.Start()
 
-go w.Start()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
 
-sigCh := make(chan os.Signal, 1)
-signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-<-sigCh
-
-log.Println("Shutting down worker...")
-w.Stop()
+	w.Stop()
 }
