@@ -1,100 +1,176 @@
-export function parseIntelHex(hex: string): Uint8Array {
-  const size = 32768; 
-  const flash = new Uint8Array(size).fill(0xff);
-  let extAddr = 0;
-  for (const line of hex.split(/\r?\n/)) {
-    const l = line.trim();
-    if (!l.startsWith(':')) continue;
-    const bytes = [];
-    for (let i = 1; i < l.length; i += 2) bytes.push(parseInt(l.substr(i, 2), 16));
-    const count = bytes[0];
-    const addr = (bytes[1] << 8) | bytes[2];
-    const type = bytes[3];
-    if (type === 0x00) {
-      const base = extAddr + addr;
+// STK500v1 bootloaders on the ATmega328P. Flash addresses on the wire are words.
+const PAGE = 128;
+const EOP = 0x20;
+const INSYNC = 0x14;
+const OK = 0x10;
+const FLASH = 0x46; // 'F'
+
+interface UploadPort {
+  open(options: { baudRate: number }): Promise<void>;
+  close(): Promise<void>;
+  setSignals(signals: { dataTerminalReady: boolean }): Promise<void>;
+  readable: ReadableStream<Uint8Array> | null;
+  writable: WritableStream<Uint8Array> | null;
+}
+
+export function requestUploadPort(): Promise<UploadPort> {
+  const { serial } = navigator as Navigator & { serial?: { requestPort(): Promise<UploadPort> } };
+  if (!serial) throw new Error('Web Serial недоступен. Откройте сайт в Chrome через localhost или HTTPS.');
+  return serial.requestPort();
+}
+
+export function supportsUpload(board: string) {
+  return board === 'arduino:avr:uno' || board === 'arduino:avr:nano';
+}
+
+export function parseIntelHex(hex: string, limit = 30720): Uint8Array {
+  const flash = new Uint8Array(limit).fill(0xff);
+  const used = new Uint8Array(limit);
+  let base = 0;
+  let end = 0;
+  let eof = false;
+
+  for (const [index, raw] of hex.split(/\r?\n/).entries()) {
+    const line = raw.trim();
+    if (!line) continue;
+    const invalid = () => new Error(`Некорректная запись HEX, строка ${index + 1}`);
+    if (eof || !/^:(?:[0-9a-f]{2}){5,260}$/i.test(line)) throw invalid();
+    const bytes = line.slice(1).match(/../g)!.map(pair => parseInt(pair, 16));
+    const [count, hi, lo, type] = bytes;
+    if (bytes.length !== count + 5 || (bytes.reduce((sum, v) => sum + v, 0) & 255)) throw invalid();
+    const addr = (hi << 8) | lo;
+    if (type === 0) {
+      const start = base + addr;
+      if (start + count > limit) throw new Error('HEX выходит за пределы памяти скетча');
       for (let i = 0; i < count; i++) {
-        const a = base + i;
-        if (a < size) flash[a] = bytes[4 + i];
+        if (used[start + i]) throw invalid();
+        used[start + i] = 1;
+        flash[start + i] = bytes[4 + i];
       }
-    } else if (type === 0x02) {
-      extAddr = ((bytes[4] << 8) | bytes[5]) << 4;
-    } else if (type === 0x04) {
-      extAddr = ((bytes[4] << 8) | bytes[5]) << 16;
+      if (count) end = Math.max(end, start + count);
+    } else if (addr === 0 && type === 1 && count === 0) {
+      eof = true;
+    } else if (addr === 0 && (type === 2 || type === 4) && count === 2) {
+      base = ((bytes[4] << 8) | bytes[5]) * (type === 2 ? 16 : 65536);
+    } else {
+      throw invalid();
     }
   }
-  return flash;
+  if (!eof || !used[0] || !used[1]) throw new Error('В HEX отсутствует начало скетча или конец файла');
+  return flash.slice(0, Math.ceil(end / PAGE) * PAGE);
 }
 
-async function readByte(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<number> {
-  const { value } = await reader.read();
-  if (!value || value.length === 0) return -1;
-  return value[0];
+const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+function protocol(reader: ReadableStreamDefaultReader<Uint8Array>, writer: WritableStreamDefaultWriter<Uint8Array>) {
+  const buffer: number[] = [];
+  // Keep one outstanding read across sync retries. USB packets can split or combine replies.
+  let pending: ReturnType<typeof reader.read> | undefined;
+
+  async function command(bytes: number[], size = 0, timeout = 2000) {
+    const syncing = bytes[0] === 0x30;
+    await writer.write(Uint8Array.from([...bytes, EOP]));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Нет ответа на команду 0x${bytes[0].toString(16)}`)), timeout);
+    });
+    try {
+      for (;;) {
+        // The previous sketch may have been sending serial data before reset.
+        if (syncing) {
+          const start = buffer.indexOf(INSYNC);
+          buffer.splice(0, start < 0 ? buffer.length : start);
+        }
+        if (buffer.length >= size + 2) break;
+        pending ??= reader.read();
+        const { value, done } = await Promise.race([pending, deadline]);
+        pending = undefined;
+        if (done) throw new Error('Порт отключён');
+        for (const byte of value) buffer.push(byte);
+      }
+      const frame = buffer.splice(0, size + 2);
+      if (frame[0] !== INSYNC || frame[size + 1] !== OK) {
+        throw new Error(`Ошибка STK500, команда 0x${bytes[0].toString(16)}`);
+      }
+      return frame.slice(1, -1);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return command;
 }
 
-async function expect(reader: any, want: number, label: string) {
-  const b = await readByte(reader);
-  if (b !== want) throw new Error(`stk500 ${label}: expected ${want}, got ${b}`);
+async function program(command: ReturnType<typeof protocol>, flash: Uint8Array, log: (msg: string) => void) {
+  await command([0x50]); // ENTER_PROGMODE
+  const signature = await command([0x75], 3);
+  if (signature.join() !== [0x1e, 0x95, 0x0f].join()) {
+    throw new Error('Ожидался ATmega328P. Запись отменена.');
+  }
+  log('ATmega328P обнаружен. Запись и проверка flash…');
+  for (let offset = 0; offset < flash.length; offset += PAGE) {
+    const word = offset / 2;
+    const address = [0x55, word & 255, word >> 8];
+    const page = flash.subarray(offset, offset + PAGE);
+    await command(address);
+    await command([0x64, 0, PAGE, FLASH, ...page]);
+    await command(address);
+    const actual = await command([0x74, 0, PAGE, FLASH], PAGE);
+    const mismatch = page.findIndex((byte, i) => byte !== actual[i]);
+    if (mismatch !== -1) {
+      throw new Error(`Ошибка проверки flash по адресу 0x${(offset + mismatch).toString(16)}`);
+    }
+    if ((offset + PAGE) % 2048 === 0 || offset + PAGE === flash.length) {
+      log(`Проверено ${offset + PAGE} из ${flash.length} байт`);
+    }
+  }
+  await command([0x51]); // LEAVE_PROGMODE
 }
 
 export async function uploadSketch(
-  port: SerialPort,
+  port: UploadPort,
   hexBase64: string,
-  onLog: (msg: string) => void
+  log: (msg: string) => void,
+  board: string,
 ) {
-  const flash = parseIntelHex(atob(hexBase64));
-  await port.open({ baudRate: 115200 });
-  await port.setSignals({ dataTerminalReady: false });
-  await new Promise((r) => setTimeout(r, 200));
-  await port.setSignals({ dataTerminalReady: true });
-  await new Promise((r) => setTimeout(r, 200));
-  await port.setSignals({ dataTerminalReady: false });
+  if (!supportsUpload(board)) throw new Error('Поддерживаются только Uno и Nano с ATmega328P');
+  const nano = board === 'arduino:avr:nano';
+  const flash = parseIntelHex(atob(hexBase64), nano ? 30720 : 32256);
 
-  const writer = port.writable!.getWriter();
-  const reader = port.readable!.getReader();
-  const send = async (b: number[]) => { await writer.write(new Uint8Array(b)); };
-  const sync = async () => {
-    for (let i = 0; i < 5; i++) {
-      await send([0x01]);
-      const b = await readByte(reader);
-      if (b === 0x01) return;
+  for (const baudRate of nano ? [115200, 57600] : [115200]) {
+    log(`Синхронизация STK500v1, ${baudRate} бод…`);
+    await port.open({ baudRate });
+    try {
+      await port.setSignals({ dataTerminalReady: false });
+      await delay(100);
+      await port.setSignals({ dataTerminalReady: true });
+      await delay(100);
+      if (!port.readable || !port.writable) throw new Error('Потоки порта недоступны');
+      const reader = port.readable.getReader();
+      const writer = port.writable.getWriter();
+      try {
+        const command = protocol(reader, writer);
+        let synced = false;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
+            await command([0x30], 0, 250);
+            synced = true;
+            break;
+          } catch (error) {
+            if (!port.readable || !port.writable) throw error;
+          }
+        }
+        // Never retry on another baud rate after entering programming mode.
+        if (!synced) continue;
+        await program(command, flash, log);
+      } finally {
+        reader.releaseLock();
+        writer.releaseLock();
+      }
+    } finally {
+      await port.close();
     }
-    throw new Error('Не удалось синхронизироваться (stk500 sync)');
-  };
-  const enter = async () => {
-    await send([0x50, 0, 0x08, 0x1e, 0x64, 0x0c, 0x0c, 0x10, 0x04, 0x1e, 0x01, 0x00]);
-    await expect(reader, 0x01, 'enter prog mode');
-  };
-  const leave = async () => { await send([0x51]); await expect(reader, 0x01, 'leave'); };
-  const setAddr = async (a: number) => {
-    await send([0x55, (a >> 24) & 0xff, (a >> 16) & 0xff, (a >> 8) & 0xff, a & 0xff]);
-    await expect(reader, 0x01, 'set addr');
-  };
-  const loadBlock = async (addr: number, data: Uint8Array) => {
-    await send([0x64, (data.length >> 8) & 0xff, data.length & 0xff, ...data]);
-    await expect(reader, 0x01, 'load block');
-    await setAddr(addr);
-    await send([0x64, (data.length >> 8) & 0xff, data.length & 0xff]);
-    await expect(reader, 0x01, 'write block');
-  };
-
-  onLog('Синхронизация...');
-  await sync();
-  await enter();
-  onLog('Режим программирования');
-  await send([0xa4]);
-  await expect(reader, 0x01, 'chip erase');
-  onLog('Стирание чипа');
-
-  const block = 128;
-  for (let i = 0; i < flash.length; i += block) {
-    const chunk = flash.slice(i, Math.min(i + block, flash.length));
-    await loadBlock(i, chunk);
-    if (i % 2048 === 0) onLog(`Прошивка ${Math.round((i / flash.length) * 100)}%`);
+    log('Готово. Прошивка записана и проверена.');
+    return;
   }
-  await leave();
-  await new Promise((r) => setTimeout(r, 300));
-  await writer.releaseLock();
-  await reader.releaseLock();
-  await port.close();
-  onLog('Готово — прошивка записана');
+  throw new Error('Загрузчик не ответил. Проверьте плату, порт и автосброс.');
 }
