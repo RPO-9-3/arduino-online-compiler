@@ -13,7 +13,6 @@ router = APIRouter()
 async def ws_compile(websocket: WebSocket, task_id: str):
     await websocket.accept()
 
-    # Если результат уже готов — отдаём сразу
     async with async_session() as session:
         log = await session.get(CompilationLog, uuid.UUID(task_id))
         if log and log.status != "pending":
@@ -21,13 +20,12 @@ async def ws_compile(websocket: WebSocket, task_id: str):
                 "type": "result",
                 "task_id": task_id,
                 "status": log.status,
-                "logs": log.logs,
+                "logs": log.logs, 
                 "firmware_size_bytes": log.firmware_size_bytes,
             }))
             await websocket.close()
             return
 
-    # Подписка на Redis-канал
     r = await get_redis()
     pubsub = r.pubsub()
     await pubsub.subscribe(f"compile:{task_id}")
