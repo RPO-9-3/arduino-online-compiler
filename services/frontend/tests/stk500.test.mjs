@@ -14,12 +14,12 @@ const uno = 'arduino:avr:uno';
 const eof = ':00000001FF';
 const hex = [record(0, [1, 2, 3, 4]), record(128, [5, 6]), eof].join('\r\n');
 
-function emulator({ speed = 115200, chip = 15, corrupt = false, disconnect = false } = {}) {
+function emulator({ speed = 115200, chip = 15, corrupt = false, disconnect = false, syncTail = false, rejectEntry = 0 } = {}) {
   const memory = new Uint8Array(32768).fill(0xaa);
   let address = 0;
   let input;
   const port = {
-    memory, rates: [], pages: [], signals: [], closed: 0, left: false,
+    memory, entries: 0, rates: [], pages: [], signals: [], closed: 0, left: false,
     async open({ baudRate }) {
       port.rates.push(baudRate);
       port.readable = new ReadableStream({ start(c) { input = c; } });
@@ -38,7 +38,12 @@ function emulator({ speed = 115200, chip = 15, corrupt = false, disconnect = fal
               assert.deepEqual(bytes, [0x30]);
               input.enqueue(Uint8Array.of(0x41, 0x42));
               break;
-            case 0x50: case 0x51:
+            case 0x50:
+              port.entries++;
+              if (port.entries <= rejectEntry) return input.enqueue(Uint8Array.of(0x14, 0x11));
+              assert.deepEqual(bytes, [0x50]);
+              break;
+            case 0x51:
               assert.equal(bytes.length, 1);
               port.left = op === 0x51;
               break;
@@ -66,6 +71,12 @@ function emulator({ speed = 115200, chip = 15, corrupt = false, disconnect = fal
             default: assert.fail('Unexpected command ' + op);
           }
           const reply = Uint8Array.of(0x14, ...payload, 0x10);
+          if (op === 0x30 && syncTail) {
+            // Boot chatter in the same USB transfer, then a second, delayed reply.
+            input.enqueue(Uint8Array.of(0x14, 0x10, 0x00, 0xff));
+            setTimeout(() => input.enqueue(Uint8Array.of(0x14, 0x10)), 5);
+            return;
+          }
           // The browser can split a reply anywhere, including inside the data.
           for (let i = 0; i < reply.length; i += 11) input.enqueue(reply.slice(i, i + 11));
         },
@@ -139,4 +150,27 @@ test('readback mismatch immediately stops writing without retrying', async () =>
   assert.equal(port.closed, 1);
   assert.deepEqual(port.pages, [0]);
   assert.deepEqual(port.rates, [115200]);
+});
+
+test('delayed sync bytes must not be interpreted as the reply to 0x50', async () => {
+  const port = emulator({ syncTail: true });
+  await upload(port);
+  assert.equal(port.entries, 1);
+  assert.deepEqual(port.pages, [0, 128]);
+});
+
+test('one failed ENTER_PROGMODE triggers resync before any write', async () => {
+  const port = emulator({ rejectEntry: 1 });
+  await upload(port);
+  assert.equal(port.entries, 2);
+  assert.deepEqual(port.rates, [115200]);
+  assert.deepEqual(port.pages, [0, 128]);
+});
+
+test('repeated negative acknowledgements to 0x50 stop before writing and show received bytes', async () => {
+  const port = emulator({ rejectEntry: Infinity });
+  await assert.rejects(upload(port), /0x50.*14 11/);
+  assert.deepEqual(port.pages, []);
+  assert.deepEqual(port.rates, [115200]);
+  assert.equal(port.closed, 1);
 });

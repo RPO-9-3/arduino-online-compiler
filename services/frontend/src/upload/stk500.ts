@@ -62,46 +62,93 @@ export function parseIntelHex(hex: string, limit = 30720): Uint8Array {
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
+function hexBytes(bytes: number[]) {
+  return bytes.slice(0, 8).map(byte => byte.toString(16).padStart(2, '0')).join(' ') || 'нет данных';
+}
+
 function protocol(reader: ReadableStreamDefaultReader<Uint8Array>, writer: WritableStreamDefaultWriter<Uint8Array>) {
   const buffer: number[] = [];
-  // Keep one outstanding read across sync retries. USB packets can split or combine replies.
+  // A timeout must not leave a second reader competing for the next USB packet.
   let pending: ReturnType<typeof reader.read> | undefined;
 
-  async function command(bytes: number[], size = 0, timeout = 2000) {
-    const syncing = bytes[0] === 0x30;
-    await writer.write(Uint8Array.from([...bytes, EOP]));
+  async function receive(ms: number) {
+    if (ms <= 0) return false;
+    pending ??= reader.read();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Нет ответа на команду 0x${bytes[0].toString(16)}`)), timeout);
+    const timeout = new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), ms);
     });
     try {
-      for (;;) {
-        // The previous sketch may have been sending serial data before reset.
-        if (syncing) {
-          const start = buffer.indexOf(INSYNC);
-          buffer.splice(0, start < 0 ? buffer.length : start);
-        }
-        if (buffer.length >= size + 2) break;
-        pending ??= reader.read();
-        const { value, done } = await Promise.race([pending, deadline]);
-        pending = undefined;
-        if (done) throw new Error('Порт отключён');
-        for (const byte of value) buffer.push(byte);
-      }
-      const frame = buffer.splice(0, size + 2);
-      if (frame[0] !== INSYNC || frame[size + 1] !== OK) {
-        throw new Error(`Ошибка STK500, команда 0x${bytes[0].toString(16)}`);
-      }
-      return frame.slice(1, -1);
+      const result = await Promise.race([pending, timeout]);
+      if (!result) return false;
+      pending = undefined;
+      if (result.done) throw new Error('Порт отключён');
+      for (const byte of result.value) buffer.push(byte);
+      return true;
     } finally {
       clearTimeout(timer);
     }
   }
-  return command;
+
+  // Only drain between handshake commands. Never discard data during programming.
+  async function drain() {
+    const end = performance.now() + 150;
+    do {
+      buffer.length = 0;
+    } while (await receive(Math.min(35, end - performance.now())));
+  }
+
+  async function command(bytes: number[], size = 0, timeout = 2000) {
+    await writer.write(Uint8Array.from([...bytes, EOP]));
+    const end = performance.now() + timeout;
+    const label = '0x' + bytes[0].toString(16);
+    for (;;) {
+      if (bytes[0] === 0x30) {
+        const start = buffer.indexOf(INSYNC);
+        buffer.splice(0, start < 0 ? buffer.length : start);
+      }
+      if (buffer.length >= size + 2) break;
+      if (!await receive(end - performance.now())) {
+        throw new Error(`Тайм-аут STK500, команда ${label}, получено: ${hexBytes(buffer)}`);
+      }
+    }
+    const frame = buffer.splice(0, size + 2);
+    if (frame[0] !== INSYNC || frame[size + 1] !== OK) {
+      throw new Error(`Ошибка STK500, команда ${label}, получено: ${hexBytes(frame)}`);
+    }
+    return frame.slice(1, -1);
+  }
+  return { command, drain };
 }
 
-async function program(command: ReturnType<typeof protocol>, flash: Uint8Array, log: (msg: string) => void) {
-  await command([0x50]); // ENTER_PROGMODE
+type Connection = ReturnType<typeof protocol>;
+
+async function enterProgramming({ command, drain }: Connection, log: (msg: string) => void) {
+  let entryError: unknown;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await drain();
+    try {
+      await command([0x30], 0, 300); // GET_SYNC
+    } catch (error) {
+      if (attempt === 3) log(String(error));
+      continue;
+    }
+    // GET_SYNC and ENTER_PROGMODE have identical acknowledgements. Wait for
+    // delayed sync replies to stop before sending a new command.
+    await drain();
+    try {
+      await command([0x50], 0, 400);
+      return true;
+    } catch (error) {
+      entryError = error;
+      if (attempt < 3) log(`${String(error)}. Повторная синхронизация…`);
+    }
+  }
+  if (entryError) throw entryError;
+  return false;
+}
+
+async function program(command: Connection['command'], flash: Uint8Array, log: (msg: string) => void) {
   const signature = await command([0x75], 3);
   if (signature.join() !== [0x1e, 0x95, 0x0f].join()) {
     throw new Error('Ожидался ATmega328P. Запись отменена.');
@@ -143,25 +190,15 @@ export async function uploadSketch(
       await port.setSignals({ dataTerminalReady: false });
       await delay(100);
       await port.setSignals({ dataTerminalReady: true });
-      await delay(100);
+      await delay(300);
       if (!port.readable || !port.writable) throw new Error('Потоки порта недоступны');
       const reader = port.readable.getReader();
       const writer = port.writable.getWriter();
       try {
-        const command = protocol(reader, writer);
-        let synced = false;
-        for (let attempt = 0; attempt < 4; attempt++) {
-          try {
-            await command([0x30], 0, 250);
-            synced = true;
-            break;
-          } catch (error) {
-            if (!port.readable || !port.writable) throw error;
-          }
-        }
-        // Never retry on another baud rate after entering programming mode.
-        if (!synced) continue;
-        await program(command, flash, log);
+        const connection = protocol(reader, writer);
+        if (!await enterProgramming(connection, log)) continue;
+        // Signature checking, writing and verification are never retried.
+        await program(connection.command, flash, log);
       } finally {
         reader.releaseLock();
         writer.releaseLock();
